@@ -40,7 +40,8 @@ CREATE TABLE IF NOT EXISTS chats (
     persona     TEXT    DEFAULT '',
     is_group    INTEGER DEFAULT 0,
     since_summary INTEGER DEFAULT 0,
-    welcome_on  INTEGER DEFAULT 1
+    welcome_on  INTEGER DEFAULT 1,
+    triggers    TEXT    DEFAULT '[]'
 );
 CREATE TABLE IF NOT EXISTS messages (
     id       INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -158,10 +159,14 @@ class Store:
         self._db.row_factory = aiosqlite.Row
         await self._db.execute("PRAGMA journal_mode=WAL")
         await self._db.executescript(SCHEMA)
-        try:
-            await self._db.execute("ALTER TABLE chats ADD COLUMN welcome_on INTEGER DEFAULT 1")
-        except Exception:
-            pass
+        for col_sql in (
+            "ALTER TABLE chats ADD COLUMN welcome_on INTEGER DEFAULT 1",
+            "ALTER TABLE chats ADD COLUMN triggers TEXT DEFAULT '[]'",
+        ):
+            try:
+                await self._db.execute(col_sql)
+            except Exception:
+                pass
         await self._db.commit()
 
     @staticmethod
@@ -357,6 +362,7 @@ class Store:
                         "is_group": int(is_group),
                         "since_summary": 0,
                         "welcome_on": 1,
+                        "triggers": [],
                     }
                 },
                 upsert=True,
@@ -372,7 +378,7 @@ class Store:
     async def get_chat(self, chat_id: int) -> dict[str, object]:
         default: dict[str, object] = {
             "chat_id": chat_id, "summary": "", "persona": "",
-            "is_group": 0, "since_summary": 0, "welcome_on": 1,
+            "is_group": 0, "since_summary": 0, "welcome_on": 1, "triggers": [],
         }
         if self.is_mongo:
             doc = await asyncio.to_thread(self._mdb.chats.find_one, {"chat_id": chat_id})
@@ -423,6 +429,60 @@ class Store:
             "UPDATE chats SET welcome_on=? WHERE chat_id=?", (int(enabled), chat_id)
         )
         await self.db.commit()
+
+    async def get_triggers(self, chat_id: int) -> list[str]:
+        import json
+
+        chat = await self.get_chat(chat_id)
+        raw = chat.get("triggers")
+        if isinstance(raw, list):
+            return [str(w).strip().lower() for w in raw if str(w).strip()]
+        if isinstance(raw, str) and raw.strip():
+            try:
+                parsed = json.loads(raw)
+                if isinstance(parsed, list):
+                    return [str(w).strip().lower() for w in parsed if str(w).strip()]
+            except ValueError:
+                pass
+        return []
+
+    async def _save_triggers(self, chat_id: int, words: list[str]) -> None:
+        import json
+
+        await self.ensure_chat(chat_id, chat_id < 0)
+        if self.is_mongo:
+            await asyncio.to_thread(
+                self._mdb.chats.update_one,
+                {"chat_id": chat_id},
+                {"$set": {"triggers": words}},
+            )
+            return
+
+        await self.db.execute(
+            "UPDATE chats SET triggers=? WHERE chat_id=?", (json.dumps(words), chat_id)
+        )
+        await self.db.commit()
+
+    async def add_triggers(self, chat_id: int, words: list[str]) -> list[str]:
+        cur = await self.get_triggers(chat_id)
+        for w in words:
+            clean = w.strip().lower()
+            if clean and clean not in cur:
+                cur.append(clean)
+        await self._save_triggers(chat_id, cur)
+        return cur
+
+    async def remove_trigger(self, chat_id: int, word: str) -> tuple[bool, list[str]]:
+        cur = await self.get_triggers(chat_id)
+        target = word.strip().lower()
+        if target not in cur:
+            return False, cur
+        cur = [w for w in cur if w != target]
+        await self._save_triggers(chat_id, cur)
+        return True, cur
+
+    async def clear_triggers(self, chat_id: int) -> None:
+        await self._save_triggers(chat_id, [])
 
     # ------------------------------------------------------------- messages
     async def add_message(self, chat_id: int, role: str, content: str, name: str = "") -> None:

@@ -51,6 +51,7 @@ COMMANDS = [
     BotCommand("nickname", "tumhe kya bulaye"),
     BotCommand("memory", "Venu ko tumhare baare me kya yaad hai"),
     BotCommand("welcome", "group me new members welcome on/off"),
+    BotCommand("trigger", "custom trigger words add/remove"),
     BotCommand("reset", "chat fresh start"),
     BotCommand("forget", "sab kuch bhool jao"),
     BotCommand("nudges", "khud se msg on/off"),
@@ -158,6 +159,7 @@ def build_app() -> Application:
     app.add_handler(CommandHandler("shayari", h.cmd_shayari))
     app.add_handler(CommandHandler("joke", h.cmd_joke))
     app.add_handler(CommandHandler("welcome", h.cmd_welcome))
+    app.add_handler(CommandHandler(["trigger", "triggers"], h.cmd_trigger))
     app.add_handler(CommandHandler("reset", h.cmd_reset))
     app.add_handler(CommandHandler("forget", h.cmd_forget))
     app.add_handler(CommandHandler("memory", h.cmd_memory))

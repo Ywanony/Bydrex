@@ -70,14 +70,21 @@ async def _register(ctx: AppCtx, update: Update) -> UserRow | None:
     return user
 
 
-def is_triggered(msg: Message, bot_username: str, bot_id: int, persona_name: str) -> bool:
+def is_triggered(
+    msg: Message,
+    bot_username: str,
+    bot_id: int,
+    persona_name: str,
+    extra_words: tuple[str, ...] | list[str] = (),
+) -> bool:
     text = (msg.text or msg.caption or "").lower()
     if bot_username and f"@{bot_username.lower()}" in text:
         return True
     reply = msg.reply_to_message
     if reply and reply.from_user and reply.from_user.id == bot_id:
         return True
-    return bool(re.search(rf"\b{re.escape(persona_name.lower())}\b", text))
+    words = [persona_name.lower(), *(w.lower() for w in extra_words if w)]
+    return any(re.search(rf"\b{re.escape(w)}\b", text) for w in words)
 
 
 def is_engaged_in_group(
@@ -139,7 +146,12 @@ async def on_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
     is_group = _is_group(update)
     bot = context.bot
     persona = await ctx.brain.persona_for(chat.id, user, is_group)
-    triggered = not is_group or is_triggered(msg, bot.username or "", bot.id, persona.name)
+    extra_words: list[str] = []
+    if is_group:
+        extra_words = [*(await ctx.store.get_triggers(0)), *(await ctx.store.get_triggers(chat.id))]
+    triggered = not is_group or is_triggered(
+        msg, bot.username or "", bot.id, persona.name, extra_words
+    )
     if is_group and not triggered:
         triggered = is_engaged_in_group(ctx, chat.id, user.user_id, msg, bot.id)
     if is_group and not triggered and ctx.settings.group_reply_chance > 0:
@@ -285,7 +297,8 @@ async def cmd_help(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         "/reset – nayi baat shuru, purani chat clear\n"
         "/forget – sab kuch bhool ja (memory bhi)\n"
         "/nudges on|off – main khud se msg karu ya nahi\n"
-        "/welcome on|off – group me naye members ko welcome\n\n"
+        "/welcome on|off – group me naye members ko welcome\n"
+        "/trigger add|remove|list – custom trigger words\n\n"
         "photo, sticker, voice note sab bhej sakta h. group me add karke mujhe tag kar ya mere "
         "msg pe reply kar."
     )
@@ -389,6 +402,75 @@ async def cmd_welcome(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         "done 🌸 ab is group me naye members ko welcome karungi" if enabled
         else "ok, is group ka welcome message band kar diya"
     )
+
+
+async def cmd_trigger(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Add, remove, list, or clear custom trigger words (group admin in groups, bot admin for global)."""
+    ctx = app_ctx(context)
+    msg = update.effective_message
+    chat = update.effective_chat
+    if msg is None or chat is None:
+        return
+    await _register(ctx, update)
+
+    is_group = _is_group(update)
+    target_chat_id = chat.id if is_group else 0
+    scope = "is group" if is_group else "global (sab groups)"
+
+    args = list(context.args or [])
+    sub = args[0].lower() if args else "list"
+
+    if sub in {"list", "show"}:
+        words = await ctx.store.get_triggers(target_chat_id)
+        global_words = await ctx.store.get_triggers(0) if is_group else []
+        lines = ["default: venu"]
+        if global_words:
+            lines.append("global: " + ", ".join(global_words))
+        if is_group:
+            lines.append("group: " + (", ".join(words) if words else "(koi nahi)"))
+        else:
+            lines.append("global custom: " + (", ".join(words) if words else "(koi nahi)"))
+        lines.append("\nuse: /trigger add <word> | /trigger remove <word> | /trigger clear")
+        await msg.reply_text("\n".join(lines))
+        return
+
+    allowed = await _is_group_admin(update, context) if is_group else _is_admin(ctx, update)
+    if not allowed:
+        await msg.reply_text(
+            "sirf group admin/owner hi trigger words change kar sakta h"
+            if is_group else "sirf bot admin hi global trigger words change kar sakta h"
+        )
+        return
+
+    if sub == "add":
+        raw = " ".join(args[1:]).strip()
+        words = [w.strip() for w in raw.split(",") if w.strip()]
+        if not words:
+            await msg.reply_text("aise likh: /trigger add baby  ya  /trigger add baby, suno")
+            return
+        updated = await ctx.store.add_triggers(target_chat_id, words)
+        await msg.reply_text(f"done ({scope}) ✅ triggers: {', '.join(updated)}")
+        return
+
+    if sub in {"remove", "rm", "del", "delete"}:
+        word = " ".join(args[1:]).strip()
+        if not word:
+            await msg.reply_text("aise likh: /trigger remove baby")
+            return
+        removed, updated = await ctx.store.remove_trigger(target_chat_id, word)
+        if not removed:
+            await msg.reply_text(f"'{word}' trigger list me nahi tha")
+            return
+        tail = ", ".join(updated) if updated else "(koi custom nahi)"
+        await msg.reply_text(f"removed '{word}' ✅ ab {scope}: {tail}")
+        return
+
+    if sub == "clear":
+        await ctx.store.clear_triggers(target_chat_id)
+        await msg.reply_text(f"{scope} ke sab custom trigger words hata diye ✅")
+        return
+
+    await msg.reply_text("use: /trigger list | /trigger add <word> | /trigger remove <word> | /trigger clear")
 
 
 async def on_new_member(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

@@ -298,6 +298,72 @@ async def test_fun_commands() -> None:
     assert len(sent) == 5
 
 
+async def test_custom_trigger_words(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from chatbot.handlers import cmd_trigger
+
+    monkeypatch.setenv("DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("ADMIN_IDS", "10")
+    s = load_settings()
+    st = Store(s.db_path)
+    await st.open()
+    ctx = AppCtx(settings=s, store=st, brain=None, convo=None)  # type: ignore[arg-type]
+
+    sent: list[str] = []
+
+    async def reply_text(text: str, **kw: Any) -> None:
+        sent.append(text)
+
+    class FakeBot:
+        async def get_chat_member(self, chat_id: int, user_id: int) -> Any:
+            return SimpleNamespace(status="administrator" if user_id == 10 else "member")
+
+    def make_ctx(args: list[str]) -> Any:
+        return SimpleNamespace(
+            args=args,
+            bot=FakeBot(),
+            application=SimpleNamespace(bot_data={"ctx": ctx}),
+        )
+
+    grp_admin = SimpleNamespace(
+        effective_chat=SimpleNamespace(id=-1001, type="supergroup"),
+        effective_user=SimpleNamespace(id=10, first_name="Adm", username="adm", is_bot=False),
+        effective_message=SimpleNamespace(reply_text=reply_text),
+    )
+    grp_user = SimpleNamespace(
+        effective_chat=SimpleNamespace(id=-1001, type="supergroup"),
+        effective_user=SimpleNamespace(id=99, first_name="Usr", username="usr", is_bot=False),
+        effective_message=SimpleNamespace(reply_text=reply_text),
+    )
+
+    # Non-admin blocked
+    await cmd_trigger(grp_user, make_ctx(["add", "baby"]))  # type: ignore[arg-type]
+    assert "admin" in sent[-1]
+
+    # Admin adds words
+    await cmd_trigger(grp_admin, make_ctx(["add", "baby,", "suno"]))  # type: ignore[arg-type]
+    assert await st.get_triggers(-1001) == ["baby", "suno"]
+    assert is_triggered(_msg("hey baby kya haal"), "BybyBossBot", 1, "Venu", ["baby", "suno"])
+    assert not is_triggered(_msg("babylon"), "BybyBossBot", 1, "Venu", ["baby", "suno"])
+
+    # Admin removes one
+    await cmd_trigger(grp_admin, make_ctx(["remove", "baby"]))  # type: ignore[arg-type]
+    assert await st.get_triggers(-1001) == ["suno"]
+
+    # Admin clears all
+    await cmd_trigger(grp_admin, make_ctx(["clear"]))  # type: ignore[arg-type]
+    assert await st.get_triggers(-1001) == []
+
+    # Bot admin in DM sets global triggers (chat_id=0)
+    dm_admin = SimpleNamespace(
+        effective_chat=SimpleNamespace(id=10, type="private"),
+        effective_user=SimpleNamespace(id=10, first_name="Adm", username="adm", is_bot=False),
+        effective_message=SimpleNamespace(reply_text=reply_text),
+    )
+    await cmd_trigger(dm_admin, make_ctx(["add", "boss"]))  # type: ignore[arg-type]
+    assert await st.get_triggers(0) == ["boss"]
+    await st.close()
+
+
 def test_rate_limit(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("RATE_LIMIT_PER_MINUTE", "3")
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
